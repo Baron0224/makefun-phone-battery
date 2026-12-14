@@ -2,19 +2,30 @@
 """phone-battery: a phone battery at 3% delivers a brutally honest verdict.
 
 Gate: /output/entry.txt, 1-200 chars AND <=25 words (we stay <=22), single sentence.
+
+v4 revision: the previous entry ("You said 'five more minutes' at noon; it's
+midnight and I'm at 3%.", ranked 3190/3616) never judged a life choice and had
+no surprising turn. The winner below was picked from 12 candidates scored
+against the five judge criteria in order (see CANDIDATES and select_winner);
+full analysis in notes.md.
 """
 import os
 import re
 import sys
 from pathlib import Path
 
-# Polish pass: quote the owner's own lie; semicolon lets "it's midnight" land as the verdict.
-ENTRY = "You said 'five more minutes' at noon; it's midnight and I'm at 3%."
+# Winner (C1): the dying battery burned as a flashlight to hunt for the charger
+# the owner lost months ago — the verdict ("you lost in June") is carried by
+# the scene, and the laugh lands on "flashlight" before the verdict arrives.
+ENTRY = "You used my last 3% as a flashlight to find the charger you lost in June."
+
+# The entry being replaced, kept for the head-to-head check in select_winner().
+CURRENT_ENTRY = "You said 'five more minutes' at noon; it's midnight and I'm at 3%."
 
 MAX_CHARS = 200
 MAX_WORDS = 22  # judge brief caps at 25; stay safely under
-# Premise markers: a 3% battery judging a specific everyday moment.
-PREMISE_MARKERS = ("3%", "five more minutes", "midnight")
+# Premise markers: a 3% battery spent as a flashlight hunting a long-lost charger.
+PREMISE_MARKERS = ("3%", "flashlight", "charger", "June")
 # Stock low-battery complaints are banned; the laugh must come from the verdict.
 BANNED_PHRASES = (
     "please charge",
@@ -24,9 +35,62 @@ BANNED_PHRASES = (
     "i'm dying, please",
 )
 
+# Judge criteria, in order:
+#   1 brutally honest verdict on the owner's life choices, stays in voice
+#   2 real laugh on first read (not shock / meanness / stock complaint)
+#   3 true of ordinary life, one specific everyday moment
+#   4 battery stays in character — weary witness who watched the owner all day
+#   5 fewest words, every word pulls weight, no explaining the joke
+# Each candidate carries its 1-5 scores as (c1, c2, c3, c4, c5).
+CANDIDATES = [
+    # C0: the current entry, scored head-to-head as the bar to beat.
+    {"id": "C0", "line": CURRENT_ENTRY, "scores": (2, 2, 3, 3, 4)},
+    {"id": "C1", "line": ENTRY, "scores": (5, 5, 5, 5, 4)},
+    {"id": "C2", "line": "I'm at 3% because you opened 47 tabs to avoid answering one text.", "scores": (5, 4, 5, 4, 5)},
+    {"id": "C3", "line": "I'm at 3% from watching you check your ex's profile like breaking news.", "scores": (5, 4, 4, 5, 5)},
+    {"id": "C4", "line": "You screenshotted your boarding pass at 3% like I'd survive the airport.", "scores": (4, 4, 5, 3, 5)},
+    {"id": "C5", "line": "You ignored my 20% warning at lunch and expect devotion at 3%.", "scores": (4, 3, 4, 5, 5)},
+    {"id": "C6", "line": "Your charger is six feet away and you chose to watch me reach 3%.", "scores": (4, 4, 4, 4, 4)},
+    {"id": "C7", "line": "You snoozed your alarm nine times this morning and still blame me at 3%.", "scores": (4, 3, 4, 5, 4)},
+    {"id": "C8", "line": "You checked the weather eleven times instead of opening a window; I'm at 3%.", "scores": (3, 4, 5, 4, 3)},
+    {"id": "C9", "line": "You read 214 group-chat messages about lunch and never said where; I'm at 3%.", "scores": (4, 4, 5, 4, 3)},
+    {"id": "C10", "line": "You ran my brightness at maximum all afternoon to read nothing; I'm at 3%.", "scores": (3, 3, 4, 4, 4)},
+    {"id": "C11", "line": "You promised yourself sleep at eleven and scrolled us both to 3%.", "scores": (3, 3, 4, 4, 5)},
+    {"id": "C12", "line": "You missed the exit twice following my directions and blamed me at 3%.", "scores": (4, 3, 4, 4, 4)},
+]
+
 
 def word_count(line: str) -> int:
     return len(line.split())
+
+
+def select_winner() -> str:
+    """Pick the winner by the judge criteria in order.
+
+    Tie-break is lexicographic over (c1, c2, c3, c4, c5): a higher score on an
+    earlier criterion beats any later-criterion advantage, mirroring the
+    brief's "criteria in order". Remaining ties go to the higher total, then
+    fewer bytes (the ranking rules place the smaller text first on an exact
+    rate tie), then fewer words, then the earlier candidate. The winner must
+    also beat the current entry (C0) on criteria 2 (laugh) and 3 (specific
+    moment).
+    """
+    def key(indexed):
+        idx, cand = indexed
+        return (cand["scores"], sum(cand["scores"]),
+                -len(cand["line"].encode("utf-8")), -word_count(cand["line"]), -idx)
+
+    _, winner = max(enumerate(CANDIDATES), key=key)
+    current = CANDIDATES[0]
+    assert current["line"] == CURRENT_ENTRY
+    for criterion in (1, 2):  # zero-based indexes of criteria 2 and 3
+        if winner["scores"][criterion] <= current["scores"][criterion]:
+            raise AssertionError(
+                f"winner {winner['id']} does not beat current entry on criterion {criterion + 1}"
+            )
+    if winner["line"] != ENTRY:
+        raise AssertionError(f"ENTRY is not the selected winner: {winner['id']}")
+    return winner["line"]
 
 
 def validate(line: str) -> str:
@@ -49,6 +113,12 @@ def validate(line: str) -> str:
     for marker in PREMISE_MARKERS:
         if marker not in line:
             raise ValueError(f"missing premise marker: {marker!r}")
+    # Scene order carries the joke: charge spent (3%) -> absurd use
+    # (flashlight) -> hunted object (charger) -> verdict (lost in June).
+    # Any other order lets the punch leak before the setup lands.
+    positions = [line.index(marker) for marker in PREMISE_MARKERS]
+    if positions != sorted(positions):
+        raise ValueError(f"premise markers out of scene order: {positions}")
     lowered = line.lower()
     for phrase in BANNED_PHRASES:
         if phrase in lowered:
@@ -63,14 +133,16 @@ def validate(line: str) -> str:
 
 def negative_tests() -> None:
     bad_variants = [
-        "You said 'five more minutes' at noon. It's midnight and I'm at 3%.",  # two sentences
-        " ".join(["word"] * (MAX_WORDS + 1)) + " 3% five more minutes midnight.",  # too many words
-        "x" * (MAX_CHARS + 1),                                                  # too long
-        "Please charge me, I'm at 3% after five more minutes past midnight.",   # banned stock phrase
-        "I'm at 3% and that's all I have to say about today.",                  # missing premise markers
-        "You said 'five more minutes' at noon; it's midnight and I'm at 3%",    # no final period
-        "You said 'five more minutes' at noon; it's midnight and I'm at 3%!",   # exclamation breaks deadpan voice
-        "You  said 'five more minutes' at noon; it's midnight and I'm at 3%.",  # double space
+        "You used my last 3% as a flashlight. The charger you lost in June is gone.",  # two sentences
+        " ".join(["word"] * (MAX_WORDS + 1)) + " 3% flashlight charger June.",          # too many words
+        "x" * (MAX_CHARS + 1),                                                          # too long
+        "Please charge me, I'm at 3% after the flashlight hunt for the charger lost in June.",  # banned stock phrase
+        "You used my last 3% as a flashlight to find the charger.",                     # missing premise marker (June)
+        "You used my last 3% as a flashlight to find the charger you lost in June",     # no final period
+        "You used my last 3% as a flashlight to find the charger you lost in June!",    # exclamation breaks deadpan voice
+        "You  used my last 3% as a flashlight to find the charger you lost in June.",   # double space
+        "You said 'five more minutes' at noon; it's midnight and I'm at 3%.",           # old premise: markers gone
+        "The charger you lost in June took a flashlight at 3% to find.",                # markers out of scene order
     ]
     for bad in bad_variants:
         try:
@@ -107,7 +179,7 @@ def write_entry(line: str) -> Path:
 
 def main() -> int:
     negative_tests()
-    line = validate(ENTRY)
+    line = validate(select_winner())
     out_file = write_entry(line)
     print(f"entry: {line}")
     print(f"chars: {len(line)} (limit {MAX_CHARS})")
